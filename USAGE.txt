@@ -1,0 +1,189 @@
+──────────────────────────────────────────────────────────────
+R O D M A N  —  Cybersecurity Sandbox Environment
+──────────────────────────────────────────────────────────────
+Version: 1.0.0  |  Updated: October 2025
+Author: Jaydyn Davis
+──────────────────────────────────────────────────────────────
+
+1️⃣ OVERVIEW
+────────────
+Rodman is a modular cybersecurity sandbox for URL analysis and VM-based isolation.
+It allows analysts and developers to:
+ - Run suspicious URLs inside an isolated Ubuntu guest VM
+ - Capture network traffic (pcap) from the host bridge
+ - Automatically reset the sandbox between tests (via libvirt snapshots)
+ - Gather structured JSON verdicts with risk scores
+ - Integrate results into a backend dashboard or CI/CD pipeline
+
+The system is split into two layers:
+
+ • Host controller (located in `/opt/rodman/sandbox`)
+ • Guest analyzer  (located in `/opt/rodman/guest`)
+
+Both layers communicate securely via SSH within a private virtual network.
+
+
+2️⃣ COMPONENTS
+──────────────
+HOST MACHINE (controller):
+    /opt/rodman/sandbox/
+    ├── run_url.py          → Main controller. Reverts VM snapshot → SSH → run guest analyzer → merge JSON output.
+    ├── health_check.py     → Validates KVM/libvirt environment, default network, VM power state, and SSH reachability.
+    ├── vm_ip.py            → Resolves the VM’s current IP automatically using libvirt (domifaddr / DHCP leases).
+    ├── ship_key_to_vm.py   → Installs host SSH public key inside guest authorized_keys for passwordless access.
+    ├── verify_structure.py → Confirms all Rodman sandbox files exist and are executable.
+    ├── __init__.py         → Makes this folder importable as a Python package.
+    ├── __version__.py      → Version metadata.
+    └── README.txt          → Summary + developer notes.
+
+UTILITIES:
+    /usr/local/bin/fix_kvm.py
+        → Ensures KVM is loaded, libvirt is active, user is in correct groups,
+          and the VM (“rodman_vm”) starts automatically.
+          Equivalent to old fix_kvm.sh rewritten in Python.
+
+TEMPORARY ARTIFACTS:
+    /tmp/rodman_sandbox/
+    ├── session.pcap   → Network traffic captured from virbr0
+    ├── result.json    → Guest analyzer JSON output
+    └── guest.log      → Raw guest stdout/stderr log
+
+
+GUEST MACHINE (sandboxed VM):
+    /opt/rodman/guest/
+    ├── run_check.py    → Core URL analysis engine. 
+                          Performs:
+                            - HTTP/HTTPS header + body inspection
+                            - SSL/TLS certificate checks
+                            - WHOIS lookup
+                            - Reputation blacklist match
+                            - Optional Google Safe Browsing check
+                            - Risk scoring + structured JSON output
+    ├── reputation.db   → Local blacklist (one domain per line)
+    ├── cleanup.sh      → Optional temp cleanup or log rotation script
+    └── README.txt      → Guest environment dependencies + setup guide
+
+
+3️⃣ QUICK SETUP
+───────────────
+On host (Linux):
+
+1. Ensure KVM and libvirt are installed:
+       sudo apt install -y qemu-kvm libvirt-daemon-system libvirt-clients virt-manager sshpass tcpdump jq
+
+2. Verify KVM environment:
+       sudo /usr/local/bin/fix_kvm.py
+
+3. Run initial health check:
+       sudo /opt/rodman/sandbox/health_check.py
+
+4. Test connectivity & URL analysis:
+       sudo /opt/rodman/sandbox/run_url.py https://example.com
+
+You should see JSON output similar to:
+{
+  "observations": ["No redirects", "No obvious suspicious content"],
+  "verdict": "clean",
+  "risk_score": 0,
+  "meta": {
+    "mode": "guest",
+    "host": {
+      "pcap": "/tmp/rodman_sandbox/session.pcap",
+      "anomalies": [],
+      "controller": "run_url.py",
+      "url": "https://example.com"
+    }
+  }
+}
+
+
+4️⃣ VM SNAPSHOT MANAGEMENT
+──────────────────────────
+Rodman assumes a VM named “rodman_vm” with a snapshot called “clean”.
+Snapshots are reverted automatically before each analysis to guarantee isolation.
+
+To create/update snapshot manually:
+    sudo virsh snapshot-create-as rodman_vm clean "Baseline snapshot for Rodman"
+
+To revert manually:
+    sudo virsh snapshot-revert rodman_vm clean --running
+
+
+5️⃣ SSH ACCESS & KEYS
+──────────────────────
+If you want passwordless operation (recommended):
+
+1. Generate SSH key (if you don’t have one):
+       ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519
+
+2. Push it into the guest:
+       sudo /opt/rodman/sandbox/ship_key_to_vm.py
+
+This automatically finds the VM IP, logs in with password “sandbox”, and installs your public key.
+
+
+6️⃣ TESTING WORKFLOW
+────────────────────
+From host:
+    sudo /opt/rodman/sandbox/run_url.py https://suspicious-domain.com
+
+Behind the scenes:
+    1️⃣ Host reverts VM snapshot.
+    2️⃣ Host starts tcpdump on virbr0.
+    3️⃣ Host SSHes into VM → runs /opt/rodman/guest/run_check.py.
+    4️⃣ Guest performs analysis and outputs JSON.
+    5️⃣ Host merges JSON + PCAP metadata → prints final result.
+
+
+7️⃣ COMMON FILE LOCATIONS
+─────────────────────────
+Host:
+  /opt/rodman/sandbox/       (controllers)
+  /usr/local/bin/fix_kvm.py  (KVM repair)
+  /tmp/rodman_sandbox/       (temporary artifacts)
+
+Guest:
+  /opt/rodman/guest/         (analyzer + reputation DB)
+
+Logs:
+  /var/log/libvirt/qemu/rodman_vm.log
+  /tmp/rodman_sandbox/guest.log
+
+
+8️⃣ TROUBLESHOOTING
+────────────────────
+• "unsupported configuration: Domain requires KVM"
+      → Run `sudo /usr/local/bin/fix_kvm.py` and ensure virtualization (SVM/VT-x) is enabled in BIOS.
+
+• "permission denied on /var/lib/libvirt/images"
+      → Add your user to “kvm” and “libvirt” groups, then relogin:
+           sudo usermod -aG kvm,libvirt $USER
+
+• VM won’t start:
+      sudo virsh list --all
+      sudo virsh start rodman_vm
+
+• Can’t SSH to VM:
+      sudo /opt/rodman/sandbox/health_check.py
+
+
+9️⃣ DEVELOPMENT NOTES
+─────────────────────
+Backend integration expects:
+    import sandbox
+    sandbox.sandbox_check(url)
+
+The backend can run either locally or remotely (using SSH tunnel).
+This architecture supports:
+ - Automated URL triage pipelines
+ - Continuous sandbox testing
+ - Multi-host deployment (cross-network via tunnels)
+
+Optional extensions:
+ - Add Google Safe Browsing API key inside the guest (env var GSB_API_KEY)
+ - Push results into backend DB via REST or local socket
+ - Schedule nightly `health_check.py` in cron
+
+
+🔚 END OF DOCUMENT
+──────────────────────────────────────────────────────────────

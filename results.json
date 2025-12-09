@@ -1,0 +1,19 @@
+{
+    "gemini": "clean",
+    "google_safe_browse": [
+        "SOCIAL_ENGINEERING"
+    ],
+    "virustotal": {},
+    "sandbox": {
+        "observations": [
+            "Failed to create VM"
+        ],
+        "verdict": "unknown",
+        "risk_score": 0,
+        "meta": {
+            "mode": "error",
+            "error": "Failed to create VM: snap-confine has elevated permissions and is not confined but should be. Refusing to continue to avoid permission escalation attacks\nPlease make sure that the snapd.apparmor service is enabled and started.\n"
+        }
+    },
+    "errors": {}
+}

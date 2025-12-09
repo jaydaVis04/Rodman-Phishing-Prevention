@@ -1,0 +1,1 @@
+from backend.src.parallel_func.parallel import is_url_safe

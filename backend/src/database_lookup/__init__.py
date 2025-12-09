@@ -1,0 +1,2 @@
+from backend.src.database_lookup.google_safe_browse import google_safe_browse
+from backend.src.database_lookup.virustotal import check_virustotal
